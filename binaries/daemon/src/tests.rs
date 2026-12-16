@@ -1962,6 +1962,7 @@ fn matches_event(event: &NodeEvent, expected: &str) -> bool {
         (event, expected),
         (NodeEvent::InputClosed { .. }, "InputClosed")
             | (NodeEvent::InputRecovered { .. }, "InputRecovered")
+            | (NodeEvent::InputTimedOut { .. }, "InputTimedOut")
             | (NodeEvent::AllInputsClosed, "AllInputsClosed")
             | (NodeEvent::Input { .. }, "Input")
     )
@@ -2880,6 +2881,98 @@ fn break_input_sends_input_closed() {
     let events = drain_events(&mut rx);
     assert_eq!(events.len(), 1);
     assert!(matches_event(&events[0], "InputClosed"));
+}
+
+// -- dora#4221: nodes that understand `InputTimedOut` --
+
+/// A node registered with dora 1.3 or newer gets `InputTimedOut` on a timeout,
+/// not `InputClosed`, and is not told to finish.
+#[test]
+fn break_input_sends_input_timed_out_to_new_nodes() {
+    let mut df = test_dataflow();
+    let clock = test_clock();
+    let node_a: NodeId = "node_a".to_string().into();
+    let input_x: DataId = "input_x".to_string().into();
+
+    df.open_inputs
+        .entry(node_a.clone())
+        .or_default()
+        .insert(input_x.clone());
+    df.broken_inputs
+        .insert((node_a.clone(), input_x.clone()), Duration::from_secs(5));
+    df.input_timed_out_nodes.insert(node_a.clone());
+
+    let (tx, mut rx) = mpsc::channel(NODE_EVENT_CHANNEL_CAPACITY);
+    df.subscribe_channels.insert(node_a.clone(), tx);
+
+    break_input(&mut df, &node_a, &input_x, &clock);
+
+    let events = drain_events(&mut rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches_event(&events[0], "InputTimedOut"));
+}
+
+/// Such a node gets exactly one `InputClosed` when a timed-out input closes
+/// for good, followed by `AllInputsClosed` since nothing is left open.
+#[test]
+fn close_input_on_broken_input_sends_final_close_to_new_nodes() {
+    let mut df = test_dataflow();
+    let clock = test_clock();
+    let node_a: NodeId = "node_a".to_string().into();
+    let input_x: DataId = "input_x".to_string().into();
+
+    df.broken_inputs
+        .insert((node_a.clone(), input_x.clone()), Duration::from_secs(10));
+    df.input_timed_out_nodes.insert(node_a.clone());
+    df.running_nodes.insert(node_a.clone(), test_running_node());
+
+    let (tx, mut rx) = mpsc::channel(NODE_EVENT_CHANNEL_CAPACITY);
+    df.subscribe_channels.insert(node_a.clone(), tx);
+
+    close_input(&mut df, &node_a, &input_x, &clock);
+    // A second close of the same input must not send another `InputClosed`.
+    close_input(&mut df, &node_a, &input_x, &clock);
+
+    let events = drain_events(&mut rx);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(&events[0], NodeEvent::InputClosed { id } if id == &input_x));
+    assert!(matches_event(&events[1], "AllInputsClosed"));
+}
+
+/// A new node that (re)subscribes while one of its inputs is timed out is
+/// told the input timed out, not that it closed.
+#[tokio::test]
+async fn subscribe_reports_a_broken_input_as_timed_out_to_new_nodes() {
+    let mut df = test_dataflow();
+    let clock = test_clock();
+    let node_a: NodeId = "node_a".to_string().into();
+    let input_x: DataId = "input_x".to_string().into();
+    let input_y: DataId = "input_y".to_string().into();
+    let source: NodeId = "source".to_string().into();
+    for (output, input) in [("x", &input_x), ("y", &input_y)] {
+        df.mappings
+            .entry(OutputId(source.clone(), output.to_string().into()))
+            .or_default()
+            .insert((node_a.clone(), input.clone()));
+    }
+    // `input_x` timed out; `input_y` closed for good.
+    df.broken_inputs
+        .insert((node_a.clone(), input_x.clone()), Duration::from_secs(5));
+    df.input_timed_out_nodes.insert(node_a.clone());
+
+    let (tx, mut rx) = mpsc::channel(NODE_EVENT_CHANNEL_CAPACITY);
+    Daemon::subscribe(&mut df, node_a.clone(), tx, &clock).await;
+
+    let mut events: Vec<String> = drain_events(&mut rx)
+        .iter()
+        .map(|event| match event {
+            NodeEvent::InputTimedOut { id } => format!("InputTimedOut({id})"),
+            NodeEvent::InputClosed { id } => format!("InputClosed({id})"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    events.sort();
+    assert_eq!(events, ["InputClosed(input_y)", "InputTimedOut(input_x)"]);
 }
 
 // -- Test 6: break_input defers AllInputsClosed when broken_inputs has entry --

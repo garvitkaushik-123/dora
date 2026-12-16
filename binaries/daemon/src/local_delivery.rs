@@ -776,7 +776,9 @@ pub(crate) fn close_input(
         return;
     }
 
-    if was_open {
+    // A broken input already got an `InputClosed` when it timed out, unless
+    // the node understands `InputTimedOut`: then this is its final close.
+    if was_open || dataflow.input_timed_out_nodes.contains(receiver_id) {
         // Waits for a message still held for this input, if any.
         send_close(
             dataflow,
@@ -859,16 +861,14 @@ pub(crate) fn break_input(
             .remove(&(receiver_id.clone(), input_id.clone()));
         return;
     }
+    let id = input_id.clone();
+    let event = if dataflow.input_timed_out_nodes.contains(receiver_id) {
+        NodeEvent::InputTimedOut { id }
+    } else {
+        NodeEvent::InputClosed { id }
+    };
     if let Some(channel) = dataflow.subscribe_channels.get(receiver_id)
-        && send_with_timestamp(
-            channel,
-            NodeEvent::InputClosed {
-                id: input_id.clone(),
-            },
-            clock,
-        )
-        .ok()
-            == Some(true)
+        && send_with_timestamp(channel, event, clock).ok() == Some(true)
     {
         dataflow.inc_pending(receiver_id);
     }

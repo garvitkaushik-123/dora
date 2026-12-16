@@ -138,6 +138,8 @@ pub enum DaemonNodeEvent {
         /// Notified whenever the subscribing listener takes an event out of
         /// `event_sender`'s channel (`RunningDataflow::drain_signals`).
         drained: Arc<crate::local_delivery::DrainSignal>,
+        /// See `RunningDataflow::input_timed_out_nodes`.
+        receives_input_timed_out: bool,
         reply_sender: oneshot::Sender<DaemonReply>,
     },
     CloseOutputs {

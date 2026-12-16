@@ -209,6 +209,20 @@ pub enum NodeEvent {
         namespace: String,
         key: String,
     },
+    /// An input's `input_timeout` circuit breaker fired: no data arrived in
+    /// time, but the input is not closed for good. Either
+    /// [`InputRecovered`](Self::InputRecovered) follows once data flows
+    /// again, or [`InputClosed`](Self::InputClosed) once the input closes for
+    /// good.
+    ///
+    /// Only sent to nodes that registered with a dora version that knows it
+    /// ([`NodeRegisterRequest::receives_input_timed_out`](crate::node_to_daemon::NodeRegisterRequest::receives_input_timed_out)).
+    /// Older nodes get an `InputClosed` on timeout instead, as before.
+    ///
+    /// Appended last so existing variants keep their postcard indices.
+    InputTimedOut {
+        id: DataId,
+    },
 }
 
 impl NodeEvent {
@@ -230,6 +244,7 @@ impl NodeEvent {
             | NodeEvent::Reload { .. }
             | NodeEvent::InputClosed { .. }
             | NodeEvent::InputRecovered { .. }
+            | NodeEvent::InputTimedOut { .. }
             | NodeEvent::NodeRestarted { .. }
             | NodeEvent::AllInputsClosed
             | NodeEvent::ParamDeleted { .. } => 0,

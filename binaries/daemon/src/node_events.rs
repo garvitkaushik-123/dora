@@ -215,6 +215,7 @@ impl Daemon {
                 pending_counter,
                 param_replay,
                 drained,
+                receives_input_timed_out,
                 reply_sender,
             } => {
                 let mut logger = self.logger.for_dataflow(dataflow_id);
@@ -240,6 +241,11 @@ impl Daemon {
                             .pending_messages
                             .insert(node_id.clone(), pending_counter);
                         dataflow.drain_signals.insert(node_id.clone(), drained);
+                        if receives_input_timed_out {
+                            dataflow.input_timed_out_nodes.insert(node_id.clone());
+                        } else {
+                            dataflow.input_timed_out_nodes.remove(&node_id);
+                        }
                         // Capture before subscribe queues InputClosed/AllInputsClosed
                         // and installs the channel for subsequent live writes.
                         let snapshot = if dataflow.stop_sent {
@@ -947,16 +953,21 @@ impl Daemon {
                     .unwrap_or(true)
             });
         for input_id in closed_inputs {
-            if send_with_timestamp(
-                &event_sender,
+            // A circuit-broken input is only timed out, not closed for good.
+            let event = if dataflow.input_timed_out_nodes.contains(&node_id)
+                && dataflow
+                    .broken_inputs
+                    .contains_key(&(node_id.clone(), input_id.clone()))
+            {
+                NodeEvent::InputTimedOut {
+                    id: input_id.clone(),
+                }
+            } else {
                 NodeEvent::InputClosed {
                     id: input_id.clone(),
-                },
-                clock,
-            )
-            .ok()
-                == Some(true)
-            {
+                }
+            };
+            if send_with_timestamp(&event_sender, event, clock).ok() == Some(true) {
                 dataflow.inc_pending(&node_id);
             }
         }

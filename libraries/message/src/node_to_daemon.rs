@@ -215,6 +215,17 @@ impl NodeRegisterRequest {
         }
     }
 
+    /// Whether the node understands [`NodeEvent::InputTimedOut`].
+    ///
+    /// That event was added in dora 1.3. A node built against an older
+    /// release cannot decode it, so the daemon keeps sending it an
+    /// `InputClosed` on an `input_timeout` instead.
+    ///
+    /// [`NodeEvent::InputTimedOut`]: crate::daemon_to_node::NodeEvent::InputTimedOut
+    pub fn receives_input_timed_out(&self) -> bool {
+        (self.dora_version.major, self.dora_version.minor) >= (1, 3)
+    }
+
     pub fn check_version(&self) -> Result<(), String> {
         let crate_version = current_crate_version();
         let specified_version = &self.dora_version;
@@ -257,6 +268,19 @@ mod register_version_tests {
 
     fn request() -> NodeRegisterRequest {
         NodeRegisterRequest::new(uuid::Uuid::nil(), NodeId::from("test-node".to_string()))
+    }
+
+    #[test]
+    fn input_timed_out_is_gated_on_dora_1_3() {
+        let with_version = |version: &str| NodeRegisterRequest {
+            dora_version: semver::Version::parse(version).unwrap(),
+            ..request()
+        };
+        assert!(!with_version("1.2.0").receives_input_timed_out());
+        assert!(!with_version("1.2.9").receives_input_timed_out());
+        assert!(with_version("1.3.0-rc.1").receives_input_timed_out());
+        assert!(with_version("1.3.0").receives_input_timed_out());
+        assert!(with_version("2.0.0").receives_input_timed_out());
     }
 
     #[test]

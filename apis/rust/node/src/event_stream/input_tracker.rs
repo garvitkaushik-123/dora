@@ -84,7 +84,8 @@ impl InputTracker {
 
     /// Update tracker state from an event. Returns `true` if the event
     /// was relevant to input tracking (`Input`, `InputClosed`,
-    /// `InputRecovered`, or `NodeRestarted`).
+    /// `InputTimedOut`, `InputRecovered`, or `NodeRestarted`). A timed-out
+    /// input counts as `Closed` until it recovers.
     pub fn process_event(&mut self, event: &Event) -> bool {
         match event {
             Event::Input { id, data, .. } => {
@@ -92,7 +93,7 @@ impl InputTracker {
                 upsert(&mut self.cache, id, data.clone());
                 true
             }
-            Event::InputClosed { id } => {
+            Event::InputClosed { id } | Event::InputTimedOut { id } => {
                 upsert(&mut self.states, id, InputState::Closed);
                 // Cache preserved -- node can still read last_value
                 true
@@ -232,6 +233,18 @@ mod tests {
 
         assert_eq!(t.state(&"a".into()), Some(InputState::Healthy));
         assert!(!t.any_closed());
+    }
+
+    #[test]
+    fn timed_out_input_is_closed_until_it_recovers() {
+        let mut t = InputTracker::new();
+        t.process_event(&make_input("a", empty_data()));
+        assert!(t.process_event(&Event::InputTimedOut { id: "a".into() }));
+        assert!(t.is_closed(&"a".into()));
+        assert!(t.last_value(&"a".into()).is_some());
+
+        t.process_event(&Event::InputRecovered { id: "a".into() });
+        assert_eq!(t.state(&"a".into()), Some(InputState::Healthy));
     }
 
     #[test]

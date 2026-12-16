@@ -36,9 +36,11 @@ pub enum Event {
     /// exited or called [`DoraNode::close_outputs`](crate::DoraNode::close_outputs), or the edge was removed from a
     /// running dataflow. The input then receives no more data.
     ///
-    /// The input's `input_timeout` circuit breaker also closes it. In that case
-    /// the input is reopened, announced by [`Event::InputRecovered`], once the
-    /// upstream node produces data again.
+    /// On an `input_timeout`, a node built with dora 1.3 or newer gets
+    /// [`Event::InputTimedOut`] instead, and an `InputClosed` only if the input
+    /// later closes for good. Older nodes get an `InputClosed` on the timeout
+    /// too; the input is then reopened, announced by [`Event::InputRecovered`],
+    /// once the upstream node produces data again.
     InputClosed {
         /// The ID of the input that was closed, as specified in the YAML file.
         ///
@@ -53,6 +55,15 @@ pub enum Event {
     /// the input.
     InputRecovered {
         /// The ID of the recovered input, as specified in the YAML file.
+        id: DataId,
+    },
+    /// No data arrived on an input within its `input_timeout`.
+    ///
+    /// The input is not closed for good: [`Event::InputRecovered`] follows
+    /// once the upstream node produces data again, or [`Event::InputClosed`]
+    /// once the input closes for good.
+    InputTimedOut {
+        /// The ID of the input that timed out, as specified in the YAML file.
         id: DataId,
     },
     /// An upstream node has restarted.

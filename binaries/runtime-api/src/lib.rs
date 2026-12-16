@@ -387,12 +387,31 @@ async fn run(
                 }
             }
             RuntimeEvent::Event(Event::InputClosed { id }) => {
-                forward_input_state_change(id, false, &mut operator_inputs, &mut operator_channels)
-                    .await;
+                forward_input_state_change(
+                    id,
+                    InputChange::Closed,
+                    &mut operator_inputs,
+                    &mut operator_channels,
+                )
+                .await;
+            }
+            RuntimeEvent::Event(Event::InputTimedOut { id }) => {
+                forward_input_state_change(
+                    id,
+                    InputChange::TimedOut,
+                    &mut operator_inputs,
+                    &mut operator_channels,
+                )
+                .await;
             }
             RuntimeEvent::Event(Event::InputRecovered { id }) => {
-                forward_input_state_change(id, true, &mut operator_inputs, &mut operator_channels)
-                    .await;
+                forward_input_state_change(
+                    id,
+                    InputChange::Recovered,
+                    &mut operator_inputs,
+                    &mut operator_channels,
+                )
+                .await;
             }
             RuntimeEvent::Event(Event::Error(err)) => eyre::bail!("received error event: {err}"),
             RuntimeEvent::Event(other) => {
@@ -409,25 +428,32 @@ async fn run(
 /// An operator's declared inputs, each mapped to whether it is open.
 type OperatorInputs = BTreeMap<DataId, bool>;
 
-/// Forward an `InputClosed` (`recovered == false`) or `InputRecovered` event
-/// for the `operator/input` id `id` to its operator, tracking which of the
-/// operator's inputs are open.
+/// An input event that changes whether an operator input is open.
+#[derive(Debug, Clone, Copy)]
+enum InputChange {
+    /// `InputClosed`: the input is closed for good.
+    Closed,
+    /// `InputTimedOut`: the input's `input_timeout` fired. It stays open,
+    /// since it either recovers or gets an `InputClosed` later.
+    TimedOut,
+    /// `InputRecovered`: a timed-out input receives data again.
+    Recovered,
+}
+
+/// Forward an input state event for the `operator/input` id `id` to its
+/// operator, tracking which of the operator's inputs are open.
 ///
 /// When the last open input of an operator closes, its event channel is
-/// dropped, which makes the operator finish. An `InputClosed` can also come
-/// from the daemon's `input_timeout` circuit breaker, which reopens the input
-/// with `InputRecovered` once data flows again; the recovered input therefore
-/// counts as open again, so a later close of the operator's *other* inputs does
-/// not finish an operator that still receives data on it.
+/// dropped, which makes the operator finish. A timed-out input still counts
+/// as open, so an operator whose only input timed out keeps running and sees
+/// the input's recovery (dora-rs/dora#4221).
 ///
-/// Limitation: `InputClosed` does not say whether the close is a recoverable
-/// `input_timeout` break or final, so a timed-out input counts as closed until
-/// it recovers. If every other input closes while it is still broken (or it is
-/// the operator's only input), the operator finishes and a later recovery is
-/// dropped. Telling the two apart needs the daemon to mark recoverable closes.
+/// A daemon older than dora 1.3 sends `InputClosed` instead of
+/// `InputTimedOut`. Such a close counts as final, and a later
+/// `InputRecovered` reopens the input.
 async fn forward_input_state_change(
     id: DataId,
-    recovered: bool,
+    change: InputChange,
     operator_inputs: &mut HashMap<OperatorId, OperatorInputs>,
     operator_channels: &mut HashMap<OperatorId, flume::Sender<Event>>,
 ) {
@@ -447,12 +473,12 @@ async fn forward_input_state_change(
         tracing::warn!("received input state event for undeclared input {id}");
         return;
     };
-    *open = recovered;
+    *open = !matches!(change, InputChange::Closed);
 
-    let event = if recovered {
-        Event::InputRecovered { id: input_id }
-    } else {
-        Event::InputClosed { id: input_id }
+    let event = match change {
+        InputChange::Closed => Event::InputClosed { id: input_id },
+        InputChange::TimedOut => Event::InputTimedOut { id: input_id },
+        InputChange::Recovered => Event::InputRecovered { id: input_id },
     };
     if let Err(err) = operator_channel.send_async(event).await {
         tracing::warn!("failed to forward input state event for {id} to its operator: {err}");
@@ -812,11 +838,15 @@ mod input_state_tests {
     }
 
     async fn closed(id: &str, inputs: &mut Inputs, channels: &mut Channels) {
-        forward_input_state_change(data_id(id), false, inputs, channels).await;
+        forward_input_state_change(data_id(id), InputChange::Closed, inputs, channels).await;
+    }
+
+    async fn timed_out(id: &str, inputs: &mut Inputs, channels: &mut Channels) {
+        forward_input_state_change(data_id(id), InputChange::TimedOut, inputs, channels).await;
     }
 
     async fn recovered(id: &str, inputs: &mut Inputs, channels: &mut Channels) {
-        forward_input_state_change(data_id(id), true, inputs, channels).await;
+        forward_input_state_change(data_id(id), InputChange::Recovered, inputs, channels).await;
     }
 
     fn received(rx: &flume::Receiver<Event>) -> Vec<String> {
@@ -824,6 +854,7 @@ mod input_state_tests {
             .map(|event| match event {
                 Event::InputClosed { id } => format!("closed {id}"),
                 Event::InputRecovered { id } => format!("recovered {id}"),
+                Event::InputTimedOut { id } => format!("timed out {id}"),
                 other => format!("{other:?}"),
             })
             .collect()
@@ -856,6 +887,39 @@ mod input_state_tests {
 
         closed("op/a", &mut open, &mut channels).await;
         assert!(channels.is_empty());
+    }
+
+    /// dora-rs/dora#4221: an operator whose inputs have all timed out must
+    /// keep running, so it sees the recovery, and finish only once its inputs
+    /// close for good.
+    #[tokio::test]
+    async fn timed_out_inputs_do_not_finish_the_operator() {
+        let (mut open, mut channels, rx) = setup();
+        closed("op/b", &mut open, &mut channels).await;
+        timed_out("op/a", &mut open, &mut channels).await;
+        assert!(
+            !channels.is_empty(),
+            "`a` only timed out, so the operator must keep running"
+        );
+        recovered("op/a", &mut open, &mut channels).await;
+        timed_out("op/a", &mut open, &mut channels).await;
+        assert!(!channels.is_empty());
+
+        closed("op/a", &mut open, &mut channels).await;
+        assert!(
+            channels.is_empty(),
+            "`a` closed for good -> channel dropped"
+        );
+        assert_eq!(
+            received(&rx),
+            [
+                "closed b",
+                "timed out a",
+                "recovered a",
+                "timed out a",
+                "closed a"
+            ]
+        );
     }
 
     #[tokio::test]

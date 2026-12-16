@@ -13,7 +13,7 @@ use dora_runtime_api::{OperatorEvent, StopReason};
 use eyre::{Context, Result, bail, eyre};
 use libloading::Symbol;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
@@ -176,6 +176,12 @@ impl SharedLibraryOperator<'_> {
             send_output: ArcDynFn1::new(send_output_closure),
         };
 
+        // Inputs reported to the operator as closed because they timed out.
+        // The C ABI has no timeout event, so a timeout is reported as a
+        // close, like before dora 1.3, and the later final close of a
+        // still-timed-out input is not reported a second time.
+        let mut timed_out = BTreeSet::new();
+
         let reason = loop {
             #[allow(unused_mut)]
             let Ok(mut event) = self.incoming_events.recv() else {
@@ -243,19 +249,21 @@ impl SharedLibraryOperator<'_> {
                         error: None,
                     }
                 }
-                Event::InputClosed { id: input_id } => dora_operator_api_types::RawEvent {
-                    input_closed: Some(input_id.to_string().into()),
-                    input: None,
-                    stop: false,
-                    error: None,
-                },
+                Event::InputClosed { id: input_id } if timed_out.remove(&input_id) => continue,
+                Event::InputClosed { id: input_id } => input_closed_event(&input_id),
+                Event::InputTimedOut { id: input_id } => {
+                    let event = input_closed_event(&input_id);
+                    timed_out.insert(input_id);
+                    event
+                }
                 Event::Reload { .. } => {
                     // Reloading shared lib operator is not supported. See: https://github.com/dora-rs/adora/pull/239#discussion_r1154313139
                     continue;
                 }
-                Event::InputRecovered { .. } => {
+                Event::InputRecovered { id } => {
                     // The C ABI `RawEvent` has no way to express a recovered
                     // input; the operator just starts receiving inputs again.
+                    timed_out.remove(&id);
                     continue;
                 }
                 Event::Error(err) => dora_operator_api_types::RawEvent {
@@ -349,6 +357,15 @@ fn output_parameters(open_telemetry_context: &str) -> BTreeMap<String, Parameter
         );
     }
     parameters
+}
+
+fn input_closed_event(input_id: &DataId) -> dora_operator_api_types::RawEvent {
+    dora_operator_api_types::RawEvent {
+        input_closed: Some(input_id.to_string().into()),
+        input: None,
+        stop: false,
+        error: None,
+    }
 }
 
 #[cfg(test)]

@@ -238,7 +238,7 @@ These are stored in `RunningDataflow.input_deadlines` keyed by `(NodeId, DataId)
 1. Scans all `input_deadlines` entries
 2. For armed entries only (`last_received = Some(_)`), if `last_received.elapsed() > timeout`, the input is "broken"
 3. The `(node_id, input_id)` pair is moved from `input_deadlines` to `broken_inputs`
-4. The daemon calls `break_input()` which sends `InputClosed { id }` to the downstream node
+4. The daemon calls `break_input()` which sends `InputTimedOut { id }` to the downstream node. A node built with dora older than 1.3 cannot decode that event, so it gets `InputClosed { id }` instead, as before
 5. If all of a node's inputs are now closed (and none are broken/recoverable), `AllInputsClosed` is sent and the node's restart is disabled
 
 **Deadline arming/reset**: Every time data arrives on an input, its `last_received` is set to `Some(Instant::now())`, both arming a previously-unarmed deadline and resetting an already-armed one.
@@ -256,6 +256,8 @@ The circuit breaker tracks broken inputs in `RunningDataflow.broken_inputs`. Whe
 
 This means recovery is fully automatic. If the upstream node restarts (via restart policy) and begins producing data again, downstream nodes seamlessly resume receiving it.
 
+If a broken input closes for good before it recovers (for example, its upstream node exits), a node built with dora 1.3 or newer gets one `InputClosed { id }` for it. An older node already got its `InputClosed` on the timeout and gets nothing more. Either way, a node gets at most one `InputClosed` per close. In a runtime node, an operator input that timed out still counts as open, so an operator whose only input timed out keeps running until the input recovers or closes for good.
+
 ### Node-Side Handling
 
 In Rust nodes, handle these events in your event loop:
@@ -269,9 +271,13 @@ while let Some(event) = events.recv() {
         Event::Input { id, data, .. } => {
             // Normal processing
         }
-        Event::InputClosed { id } => {
-            // Upstream stopped producing on this input.
+        Event::InputTimedOut { id } => {
+            // No data arrived within `input_timeout`; the input may recover.
             // You can: use cached data, skip processing, alert operator, etc.
+        }
+        Event::InputClosed { id } => {
+            // The input is closed for good. (Nodes built with dora older
+            // than 1.3 also get this on a timeout, instead of InputTimedOut.)
         }
         Event::InputRecovered { id } => {
             // Upstream is back online for this input.

@@ -269,6 +269,9 @@ struct Listener {
     /// waits on it, and gives up on it through it
     /// (`RunningDataflow::drain_signals`).
     drained: Arc<DrainSignal>,
+    /// Whether the node registered with a dora version that understands
+    /// `NodeEvent::InputTimedOut` (`RunningDataflow::input_timed_out_nodes`).
+    receives_input_timed_out: bool,
 }
 
 impl Listener {
@@ -304,6 +307,7 @@ impl Listener {
         match message.inner {
             DaemonRequest::Register(register_request) => {
                 let result = register_request.check_version();
+                let receives_input_timed_out = register_request.receives_input_timed_out();
                 let send_result = connection
                     .send_reply(DaemonReply::Result(result.clone()))
                     .await
@@ -333,6 +337,7 @@ impl Listener {
                             backpressure,
                             pending_deferred: None,
                             drained: Default::default(),
+                            receives_input_timed_out,
                         };
                         match listener
                             .run_inner(connection)
@@ -631,6 +636,7 @@ impl Listener {
                         pending_counter: pending_counter.clone(),
                         param_replay,
                         drained: self.drained.clone(),
+                        receives_input_timed_out: self.receives_input_timed_out,
                         reply_sender,
                     },
                     Some(reply),
@@ -1087,6 +1093,7 @@ mod tests {
             }),
             pending_deferred: None,
             drained: Default::default(),
+            receives_input_timed_out: false,
         };
         (listener, tx)
     }

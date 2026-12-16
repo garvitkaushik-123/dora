@@ -386,6 +386,13 @@ pub struct RunningDataflow {
     pub(crate) open_inputs: BTreeMap<NodeId, BTreeSet<DataId>>,
     pub(crate) input_deadlines: HashMap<(NodeId, DataId), InputDeadline>,
     pub(crate) broken_inputs: HashMap<(NodeId, DataId), Duration>,
+    /// Nodes that registered with a dora version that understands
+    /// `NodeEvent::InputTimedOut` (dora-rs/dora#4221). On an `input_timeout`
+    /// they get `InputTimedOut` instead of `InputClosed`, and one
+    /// `InputClosed` later if the input closes for good while still timed
+    /// out. Older nodes keep getting a single `InputClosed` on the timeout,
+    /// since they cannot decode the new event.
+    pub(crate) input_timed_out_nodes: BTreeSet<NodeId>,
     pub(crate) running_nodes: BTreeMap<NodeId, RunningNode>,
     pub(crate) dynamic_nodes: BTreeSet<NodeId>,
     pub(crate) open_external_mappings: BTreeSet<OutputId>,
@@ -543,6 +550,7 @@ impl RunningDataflow {
             open_inputs: BTreeMap::new(),
             input_deadlines: HashMap::new(),
             broken_inputs: HashMap::new(),
+            input_timed_out_nodes: BTreeSet::new(),
             running_nodes: BTreeMap::new(),
             dynamic_nodes: BTreeSet::new(),
             open_external_mappings: Default::default(),
@@ -628,6 +636,7 @@ impl RunningDataflow {
         self.dynamic_nodes.remove(node_id);
         self.input_deadlines.retain(|(n, _), _| n != node_id);
         self.broken_inputs.retain(|(n, _), _| n != node_id);
+        self.input_timed_out_nodes.remove(node_id);
         self.node_stderr_most_recent.remove(node_id);
         self.cascading_error_causes.forget(node_id);
         retain_other_nodes(&mut self.publishers, node_id);

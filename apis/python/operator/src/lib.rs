@@ -429,6 +429,7 @@ impl PyEvent {
             Event::Input { .. } => "INPUT",
             Event::InputClosed { .. } => "INPUT_CLOSED",
             Event::InputRecovered { .. } => "INPUT_RECOVERED",
+            Event::InputTimedOut { .. } => "INPUT_TIMED_OUT",
             Event::NodeRestarted { .. } => "NODE_RESTARTED",
             Event::Reload { .. } => "RELOAD",
             Event::ParamUpdate { .. } => "PARAM_UPDATE",
@@ -446,6 +447,7 @@ impl PyEvent {
             Event::Input { id, .. } => Some(id.as_ref()),
             Event::InputClosed { id } => Some(id.as_ref()),
             Event::InputRecovered { id } => Some(id.as_ref()),
+            Event::InputTimedOut { id } => Some(id.as_ref()),
             Event::NodeRestarted { id } => Some(id.as_ref()),
             Event::Reload { operator_id } => operator_id.as_ref().map(|id| id.as_ref()),
             Event::ParamUpdate { key, .. } => Some(key.as_str()),
@@ -981,6 +983,15 @@ mod tests {
                 id: DataId::from("sensor".to_string()),
             };
             assert_eq!(PyEvent::ty(&event), "INPUT_RECOVERED");
+            assert_eq!(PyEvent::id(&event), Some("sensor"));
+        }
+
+        #[test]
+        fn input_timed_out_has_type_and_id() {
+            let event = Event::InputTimedOut {
+                id: DataId::from("sensor".to_string()),
+            };
+            assert_eq!(PyEvent::ty(&event), "INPUT_TIMED_OUT");
             assert_eq!(PyEvent::id(&event), Some("sensor"));
         }
 

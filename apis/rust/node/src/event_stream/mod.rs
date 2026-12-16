@@ -1407,6 +1407,7 @@ impl EventStream {
                     // load with "unknown variant".
                     NodeEvent::Reload { .. }
                     | NodeEvent::InputRecovered { .. }
+                    | NodeEvent::InputTimedOut { .. }
                     | NodeEvent::NodeRestarted { .. } => None,
                     NodeEvent::Input { id, metadata, data } => {
                         let mut event_json = convert_output_to_json(
@@ -2154,6 +2155,7 @@ impl EventStream {
                 NodeEvent::Reload { operator_id } => Event::Reload { operator_id },
                 NodeEvent::InputClosed { id } => Event::InputClosed { id },
                 NodeEvent::InputRecovered { id } => Event::InputRecovered { id },
+                NodeEvent::InputTimedOut { id } => Event::InputTimedOut { id },
                 NodeEvent::NodeRestarted { id } => Event::NodeRestarted { id },
                 NodeEvent::Input { id, metadata, data } => {
                     let result = shared_data_to_arrow_array(data.as_ref());
